@@ -37,12 +37,13 @@ export class ParticleField {
   private modeMTarget = 2;
   private modeNTarget = 3;
 
-  // Cello attractors (gravity wells from played notes).
+  // Cello gravity wells. Each slot is bound to a played-note id so its force and
+  // colour fade in/out independently — a new note doesn't inherit another's fade.
   private readonly celloPos = new Float32Array(CELLO.maxAttractors * 3);
-  private celloCount = 0;
-  private celloStrength = 0;
-  private celloColorMix = 0; // slower fade, just for the colour shift
-  private celloTarget = 0;
+  private readonly celloId: number[] = new Array(CELLO.maxAttractors).fill(-1);
+  private readonly celloForce = new Float32Array(CELLO.maxAttractors); // force activation 0..1
+  private readonly celloColorMix = new Float32Array(CELLO.maxAttractors); // colour activation 0..1 (slower)
+  private readonly celloTargetPer = new Float32Array(CELLO.maxAttractors);
 
   // Ripple ring buffer (flat arrays so they upload straight as uniform arrays).
   private readonly pulsePos = new Float32Array(PULSE.count * 3);
@@ -77,8 +78,8 @@ export class ParticleField {
     su.uModeM = { value: 2 };
     su.uModeN = { value: 3 };
     su.uCello = { value: this.celloPos };
-    su.uCelloCount = { value: 0 };
-    su.uCelloStrength = { value: 0 };
+    su.uCelloForce = { value: this.celloForce };
+    su.uCelloStrength = { value: CELLO.strength };
     su.uCelloRadius = { value: CELLO.radius };
     su.uPulses = { value: this.pulsePos };
     su.uPulseT = { value: this.pulseAge };
@@ -121,9 +122,8 @@ export class ParticleField {
         uPulseLife: { value: PULSE.life },
         uPulseSpeed: { value: PULSE.speed },
         uCello: { value: this.celloPos },
-        uCelloCount: { value: 0 },
+        uCelloColorMix: { value: this.celloColorMix },
         uCelloRadius: { value: CELLO.radius },
-        uCelloMix: { value: 0 },
         uCelloColor: { value: c.cello },
       },
       vertexShader: PARTICLE_VERT,
@@ -166,22 +166,43 @@ export class ParticleField {
     this.modeNTarget = n;
   }
 
-  /** Cello gravity wells: world positions of the notes currently sounding. */
-  setCelloAttractors(points: Vector3[], strength: number) {
-    const n = Math.min(points.length, CELLO.maxAttractors);
-    if (n > 0) {
-      for (let i = 0; i < n; i++) {
-        this.celloPos[i * 3] = points[i].x;
-        this.celloPos[i * 3 + 1] = points[i].y;
-        this.celloPos[i * 3 + 2] = points[i].z;
+  /**
+   * Set the cello gravity wells from the notes currently sounding, each carrying
+   * a stable `id` (the played-note index). Wells whose note stops are kept and
+   * faded out (cleared in update() once gone); new notes fade in from zero.
+   */
+  setCelloAttractors(wells: { id: number; pos: Vector3 }[]) {
+    const MAX = CELLO.maxAttractors;
+    // Released wells (note no longer sounding) start fading out, slot retained.
+    for (let k = 0; k < MAX; k++) {
+      if (this.celloId[k] >= 0 && !wells.some((w) => w.id === this.celloId[k])) {
+        this.celloTargetPer[k] = 0;
       }
-      this.celloCount = n;
-      this.celloTarget = strength;
-    } else {
-      // Released: keep the last wells active so the force + colour fade out
-      // gradually (they're cleared in update() once fully faded).
-      this.celloTarget = 0;
     }
+    // Activate / refresh sounding wells, allocating a fresh slot for new notes.
+    for (const w of wells) {
+      let slot = this.celloId.indexOf(w.id);
+      if (slot < 0) {
+        slot = this.celloId.indexOf(-1);
+        if (slot < 0) slot = this.weakestWell();
+        this.celloId[slot] = w.id;
+        this.celloForce[slot] = 0; // fade in from zero
+        this.celloColorMix[slot] = 0;
+      }
+      this.celloPos[slot * 3] = w.pos.x;
+      this.celloPos[slot * 3 + 1] = w.pos.y;
+      this.celloPos[slot * 3 + 2] = w.pos.z;
+      this.celloTargetPer[slot] = 1;
+    }
+  }
+
+  /** Slot whose colour has most faded — evicted if a new note needs a slot. */
+  private weakestWell(): number {
+    let slot = 0;
+    for (let k = 1; k < CELLO.maxAttractors; k++) {
+      if (this.celloColorMix[k] < this.celloColorMix[slot]) slot = k;
+    }
+    return slot;
   }
 
   /** Emit a ripple from `world` — call this whenever a note plays. */
@@ -221,10 +242,18 @@ export class ParticleField {
     this.chladniAmp += (this.chladniTarget - this.chladniAmp) * CHLADNI.smoothing;
     this.modeM += (this.modeMTarget - this.modeM) * CHLADNI.smoothing;
     this.modeN += (this.modeNTarget - this.modeN) * CHLADNI.smoothing;
-    this.celloStrength += (this.celloTarget - this.celloStrength) * CELLO.smoothing;
-    this.celloColorMix += (this.celloTarget - this.celloColorMix) * CELLO.colorSmoothing;
-    // Once the (slowest) colour fade has died out, drop the wells for good.
-    if (this.celloTarget === 0 && this.celloColorMix < 0.003) this.celloCount = 0;
+    // Per-well fade: force quickly, colour slowly; free the slot once colour dies.
+    for (let k = 0; k < CELLO.maxAttractors; k++) {
+      if (this.celloId[k] < 0) continue;
+      const target = this.celloTargetPer[k];
+      this.celloForce[k] += (target - this.celloForce[k]) * CELLO.smoothing;
+      this.celloColorMix[k] += (target - this.celloColorMix[k]) * CELLO.colorSmoothing;
+      if (target === 0 && this.celloColorMix[k] < 0.003) {
+        this.celloId[k] = -1;
+        this.celloForce[k] = 0;
+        this.celloColorMix[k] = 0;
+      }
+    }
 
     const su = this.posVar.material.uniforms;
     su.uTime.value = t;
@@ -236,8 +265,8 @@ export class ParticleField {
     su.uChladniZ.value = this.chladniAmp * CHLADNI.zPull;
     su.uModeM.value = this.modeM;
     su.uModeN.value = this.modeN;
-    su.uCelloStrength.value = this.celloStrength * CELLO.strength;
-    su.uCelloCount.value = this.celloCount;
+    // Cello force/colour arrays are shared by reference with the shaders and were
+    // already mutated in the per-well loop above; nothing more to upload here.
 
     this.gpu.compute();
 
@@ -245,8 +274,6 @@ export class ParticleField {
     ru.uPositions.value = this.gpu.getCurrentRenderTarget(this.posVar).texture;
     (ru.uMouse.value as Vector3).copy(this.mouse);
     ru.uEnergy.value = this.energy;
-    ru.uCelloCount.value = this.celloCount;
-    ru.uCelloMix.value = this.celloColorMix;
   }
 
   dispose() {

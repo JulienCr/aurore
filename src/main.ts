@@ -214,13 +214,14 @@ function frame() {
   const n = m + 1 + (reg % 3); // m+1 .. m+3
   field.setChladni(padOn && pad ? 1 : 0, m, n);
 
-  // Cello: the notes currently sounding become gravity wells in the field.
+  // Cello: the notes currently sounding become gravity wells in the field. Each
+  // carries its note index as a stable id so its fade is independent per note.
   const celloActive = cello ? cello.activeNoteIndices() : [];
-  const wells: Vector3[] = [];
+  const wells: { id: number; pos: Vector3 }[] = [];
   for (let k = 0; k < Math.min(celloActive.length, CELLO.maxAttractors); k++) {
-    wells.push(celloWellAt(celloActive[k], celloWells[k]));
+    wells.push({ id: celloActive[k], pos: celloWellAt(celloActive[k], celloWells[k]) });
   }
-  field.setCelloAttractors(wells, 1);
+  field.setCelloAttractors(wells);
 
   field.setMouse(activeWorld, strength);
   field.setEnergy(energy);

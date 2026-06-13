@@ -39,9 +39,9 @@ uniform float uPulseSpeed;
 uniform float uPulseForce;
 uniform float uPulseBand;
 
-uniform vec3  uCello[${M}];     // cello note attractor positions
-uniform float uCelloCount;     // how many are active
-uniform float uCelloStrength;
+uniform vec3  uCello[${M}];      // cello note attractor positions
+uniform float uCelloForce[${M}]; // per-well force activation (0..1), faded per note
+uniform float uCelloStrength;    // global vortex strength
 uniform float uCelloRadius;
 
 ${NOISE_GLSL}
@@ -99,19 +99,18 @@ void main(){
   // Cello: each played note is a vortex. Rotation dominates, with a gentle
   // inward draw and a small core repulsion that opens an "eye" so the particles
   // spiral around the centre instead of collapsing into it.
-  if (uCelloStrength > 0.0) {
-    for (int k = 0; k < ${M}; k++) {
-      if (float(k) >= uCelloCount) break;
-      vec3 d = uCello[k] - pos;
-      float dist = length(d) + 1e-5;
-      if (dist < uCelloRadius) {
-        float fall = 1.0 - dist / uCelloRadius;
-        fall *= fall;
-        vec3 dir = d / dist; // toward the centre
-        vec3 tang = normalize(cross(dir, vec3(0.0, 0.0, 1.0)) + 1e-5);
-        float core = 1.0 - smoothstep(0.0, uCelloRadius * 0.22, dist);
-        vel += (tang * 2.6 + dir * (0.75 - core * 1.15)) * fall * uCelloStrength;
-      }
+  for (int k = 0; k < ${M}; k++) {
+    float act = uCelloForce[k];
+    if (act <= 0.001) continue;
+    vec3 d = uCello[k] - pos;
+    float dist = length(d) + 1e-5;
+    if (dist < uCelloRadius) {
+      float fall = 1.0 - dist / uCelloRadius;
+      fall *= fall;
+      vec3 dir = d / dist; // toward the centre
+      vec3 tang = normalize(cross(dir, vec3(0.0, 0.0, 1.0)) + 1e-5);
+      float core = 1.0 - smoothstep(0.0, uCelloRadius * 0.22, dist);
+      vel += (tang * 2.6 + dir * (0.75 - core * 1.15)) * fall * uCelloStrength * act;
     }
   }
 

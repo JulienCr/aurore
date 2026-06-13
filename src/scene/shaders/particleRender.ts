@@ -25,9 +25,8 @@ uniform float uPulseT[${N}];
 uniform float uPulseLife;
 uniform float uPulseSpeed;
 uniform vec3  uCello[${M}];
-uniform float uCelloCount;
+uniform float uCelloColorMix[${M}]; // per-well colour activation (0..1), faded per note
 uniform float uCelloRadius;
-uniform float uCelloMix;
 uniform vec3  uCelloColor;
 
 attribute vec2 aRef;
@@ -46,13 +45,15 @@ void main(){
   col = mix(col, uColC, smoothstep(0.5, 1.0, h));
 
   // Particles caught in a cello gravity well shift toward the complementary accent.
-  float celloInf = 0.0;
+  // Each well fades by its own per-note activation, so a new note isn't snapped to
+  // full colour just because another note is already active.
+  float celloAmt = 0.0;
   for (int k = 0; k < ${M}; k++) {
-    if (float(k) >= uCelloCount) break;
-    float dc = length(uCello[k] - pos);
-    celloInf = max(celloInf, 1.0 - smoothstep(0.0, uCelloRadius, dc));
+    float cm = uCelloColorMix[k];
+    if (cm <= 0.001) continue;
+    float prox = 1.0 - smoothstep(0.0, uCelloRadius, length(uCello[k] - pos));
+    celloAmt = max(celloAmt, prox * cm);
   }
-  float celloAmt = clamp(celloInf * uCelloMix, 0.0, 1.0);
   celloAmt = celloAmt * celloAmt * (3.0 - 2.0 * celloAmt); // ease the colour shift in/out
   col = mix(col, uCelloColor, celloAmt * 0.85);
   vColor = col;
